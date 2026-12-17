@@ -25,6 +25,9 @@ button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--l
 </style></head><body>
 <style>
 header{background:var(--blue);color:#fff;padding:calc(16px + env(safe-area-inset-top)) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+.hrow{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#histBtn{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.35);color:#fff;min-height:40px;padding:0 14px;flex:none}
+#histBtn[aria-pressed=true]{background:var(--sun);border-color:var(--sun);color:#0d1b2a}
 header h1{font-size:clamp(21px,5vw,28px);line-height:1.1;margin:0 0 4px;font-weight:700}
 header p{margin:0 0 12px;color:#cfe0f3;font-size:14px}
 .bar{height:8px;background:rgba(255,255,255,.18);border-radius:4px;overflow:hidden;margin-bottom:12px}
@@ -35,7 +38,7 @@ nav button[aria-selected=true]{background:var(--bg);color:var(--ink)}
 nav b{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--sun);color:#0d1b2a;font-size:12px;margin-right:4px}
 </style>
 <header><div class="wrap">
-<h1>メンテナンス報告書</h1>
+<div class="hrow"><h1>メンテナンス報告書</h1><button id="histBtn" aria-pressed="false">履歴</button></div>
 <p id="sub">作業内容を選んで、撮影リストの順に写真を撮ります</p>
 <div class="bar"><i id="prog"></i></div>
 <nav role="tablist">
@@ -137,6 +140,26 @@ label input,label select,label textarea{margin-top:4px}
 <div id="memoList"></div>
 </section>
 
+<section id="tab-hist" hidden>
+<style>
+#histList{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.hi{display:grid;grid-template-columns:96px 1fr;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
+.hi.cur{border-color:var(--blue)}
+.ht{aspect-ratio:4/3;border-radius:6px;background:var(--blue2);overflow:hidden}
+.ht img{width:100%;height:100%;object-fit:cover;display:block}
+.hn{font-weight:700;line-height:1.35}
+.hm{font-size:13px;color:var(--mute);margin:2px 0 6px}
+.hm b{color:var(--blue)}
+</style>
+<div class="card">
+<h2>保存した報告書</h2>
+<p class="hint" style="margin:0 0 10px">パワポを作成すると、自動でここに保存されます。履歴はこのスマホの中だけに保存されます（他の人には見えません）。</p>
+<div class="row"><button id="histSave">今の報告書を履歴に保存</button></div>
+<p class="hint" id="histUse"></p>
+</div>
+<ol id="histList"></ol>
+</section>
+
 <section id="tab-out" hidden>
 <style>
 .pages{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:8px}
@@ -171,7 +194,7 @@ label input,label select,label textarea{margin-top:4px}
 </div>
 <div class="card">
 <h2>次の報告書</h2>
-<p class="hint" style="margin:0 0 10px">写真と備考を消して、同じ作業内容・撮影リストで新しく始めます。作成したパワポを保存してから押してください。</p>
+<p class="hint" style="margin:0 0 10px">今の報告書を履歴に保存してから、同じ作業内容・撮影リストで新しく始めます。</p>
 <button id="reset">新しい報告書を始める</button>
 </div>
 </section>
@@ -322,10 +345,34 @@ const url = (b) => { if (!b) return ''; let u = urls.get(b); if (!u) { u = URL.c
 
 /* ---- draft (IndexedDB, best effort) ---- */
 let dbp = null;
-const db = () => dbp || (dbp = new Promise((ok, ng) => { try { const r = indexedDB.open('mrep', 1); r.onupgradeneeded = () => r.result.createObjectStore('d'); r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); } catch (e) { ng(e); } }));
+const db = () => dbp || (dbp = new Promise((ok, ng) => { try { const r = indexedDB.open('mrep', 2); r.onupgradeneeded = () => { const x = r.result; if (!x.objectStoreNames.contains('d')) x.createObjectStore('d'); if (!x.objectStoreNames.contains('h')) x.createObjectStore('h'); }; r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); } catch (e) { ng(e); } }));
 let st = 0;
 const save = () => { clearTimeout(st); st = setTimeout(async () => { try { const d = await db(); d.transaction('d', 'readwrite').objectStore('d').put(S, 'draft'); } catch (e) {} }, 300); };
 const load = async () => { try { const d = await db(); return await new Promise(ok => { const r = d.transaction('d').objectStore('d').get('draft'); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); }); } catch (e) { return null; } };
+
+/* ---- history (IndexedDB 'h') ---- */
+const hx = async (mode, fn) => { const d = await db(); return new Promise((ok, ng) => { const t = d.transaction('h', mode), r = fn(t.objectStore('h')); t.oncomplete = () => ok(r && r.result); t.onerror = () => ng(t.error); }); };
+const hasPhotos = () => S.items.some(i => i.photo || i.photo2);
+async function saveHistory() {
+  if (!hasPhotos()) return false;
+  if (!S.hid) S.hid = uid();
+  const rec = { ...S, info: { ...S.info }, items: S.items.map(i => ({ ...i })), savedAt: Date.now() };
+  try { await hx('readwrite', s => s.put(rec, rec.id = S.hid)); save(); return true; }
+  catch (e) { await ask('履歴に保存できませんでした。スマホの空き容量が足りない可能性があります。古い履歴を削除してからお試しください。'); return false; }
+}
+const hAll = async () => { try { const xs = await hx('readonly', s => s.getAll()); return (xs || []).sort((a, b) => b.savedAt - a.savedAt); } catch (e) { return []; } };
+const pc = r => r.items.reduce((a, i) => a + (i.photo ? 1 : 0) + (i.photo2 ? 1 : 0), 0);
+const stamp = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+async function renderHist() {
+  const xs = await hAll();
+  $('histList').innerHTML = xs.length ? xs.map(r => { const th = r.items.find(i => i.photo)?.photo; return `<li class="hi${r.id === S.hid ? ' cur' : ''}" data-h="${E(r.id)}">
+<div class="ht">${th ? `<img src="${url(th)}" alt="">` : ''}</div>
+<div><div class="hn">【${E(r.info.title || r.work)}】${E(r.info.plant || '（発電所名なし）')}</div>
+<div class="hm">作業日 ${E(fmtDate(r.info.date))}・写真${pc(r)}枚・保存 ${stamp(r.savedAt)}${r.id === S.hid ? '・<b>編集中</b>' : ''}</div>
+<div class="acts"><button class="pri" data-ha="open">開く</button><button data-ha="copy">同じ発電所で新しく</button><button class="sm" data-ha="del" aria-label="削除">✕</button></div></div></li>`; }).join('') :
+    '<li class="card">まだ履歴はありません。パワポを作成すると自動で保存されます。</li>';
+  try { const e = await navigator.storage?.estimate?.(); if (e && e.usage != null) $('histUse').textContent = `${xs.length}件・使用容量 約${Math.round(e.usage / 1048576)}MB${e.quota ? `（空き 約${Math.round((e.quota - e.usage) / 1073741824 * 10) / 10}GB）` : ''}`; else $('histUse').textContent = `${xs.length}件`; } catch (e) { $('histUse').textContent = `${xs.length}件`; }
+}
 
 /* ---- dialog ---- */
 const ask = (t, input) => new Promise(ok => {
@@ -434,8 +481,9 @@ function renderOut() {
 function show(t) {
   tab = t; editing = null;
   document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
-  ['work', 'shoot', 'memo', 'out'].forEach(x => $('tab-' + x).hidden = x !== t);
-  if (t === 'work') renderWorks(); if (t === 'shoot') renderList(); if (t === 'memo') renderMemo(); if (t === 'out') renderOut();
+  ['work', 'shoot', 'memo', 'out', 'hist'].forEach(x => $('tab-' + x).hidden = x !== t);
+  $('histBtn').setAttribute('aria-pressed', t === 'hist');
+  if (t === 'work') renderWorks(); if (t === 'shoot') renderList(); if (t === 'memo') renderMemo(); if (t === 'out') renderOut(); if (t === 'hist') renderHist();
   progress(); window.scrollTo(0, 0);
 }
 
@@ -468,7 +516,7 @@ $('toShoot').onclick = () => show('shoot');
 $('works').onclick = async e => {
   const b = e.target.closest('[data-w]'); if (!b) return; const k = b.dataset.w;
   if (k === S.work) return;
-  if (S.items.some(i => i.photo || i.photo2) && !await ask(`作業内容を「${k}」に切り替えます。撮影済みの写真と備考は消えます。よろしいですか？`)) return;
+  if (hasPhotos()) { if (!await ask(`作業内容を「${k}」に切り替えます。今の報告書は履歴に保存してから、新しく始めます。`)) return; if (!await saveHistory()) return; }
   const plant = S.info.plant, date = S.info.date;
   S = fresh(k); S.info.plant = plant; S.info.date = date; fill(); save(); renderWorks(); progress();
 };
@@ -515,10 +563,27 @@ $('tplSave').onclick = async () => {
 };
 [['iTitle', 'title'], ['iPlant', 'plant'], ['iDate', 'date']].forEach(([id, k]) => $(id).oninput = e => { S.info[k] = e.target.value; save(); });
 $('reset').onclick = async () => {
-  if (!await ask('写真と備考を消して新しい報告書を始めますか？（作業内容と撮影リストは残ります）')) return;
-  const w = allWorks()[S.work];
-  S.items = S.items.map(i => ({ ...i, id: uid(), photo: null, photo2: null, remark: w && !cmp() ? (i.place !== i.head ? i.place : '') : '' }));
-  S.info.plant = ''; S.info.date = today(); fill(); save(); show('work');
+  if (!await ask('今の報告書を履歴に保存して、新しい報告書を始めますか？（作業内容と撮影リストは引き継ぎます）')) return;
+  if (hasPhotos() && !await saveHistory()) return;
+  newFrom(S, false);
+};
+function newFrom(src, keepPlant) {
+  const w = allWorks()[src.work], lst = src.mode !== 'compare';
+  S = { work: src.work, mode: src.mode, labels: src.labels, hid: null, info: { title: src.info.title, plant: keepPlant ? src.info.plant : '', date: today() },
+    items: src.items.map(i => ({ ...i, id: uid(), photo: null, photo2: null, remark: lst && w ? (i.place !== i.head ? i.place : '') : '' })) };
+  fill(); save(); show('work');
+}
+$('histBtn').onclick = () => show(tab === 'hist' ? 'work' : 'hist');
+$('histSave').onclick = async () => { if (!hasPhotos()) { await ask('写真がまだないので保存できません。'); return; } if (await saveHistory()) { renderHist(); await ask('今の報告書を履歴に保存しました。'); } };
+$('histList').onclick = async e => {
+  const b = e.target.closest('[data-ha]'); if (!b) return;
+  const id = b.closest('[data-h]').dataset.h, xs = await hAll(), r = xs.find(x => x.id === id); if (!r) return;
+  const a = b.dataset.ha;
+  if (a === 'del') { if (await ask(`【${r.info.title || r.work}】${r.info.plant || ''}（${fmtDate(r.info.date)}）の履歴を削除しますか？写真も消え、元に戻せません。`)) { try { await hx('readwrite', s => s.delete(id)); } catch (er) {} if (S.hid === id) { S.hid = null; save(); } renderHist(); } return; }
+  if (a === 'open' && r.id === S.hid) { show('memo'); return; }
+  if (r.id !== S.hid && hasPhotos() && !await saveHistory()) return;
+  if (a === 'open') { S = { ...r, info: { ...r.info }, items: r.items.map(i => ({ ...i })), hid: r.id }; delete S.savedAt; delete S.id; fill(); save(); show('memo'); }
+  if (a === 'copy') { if (!allWorks()[r.work]) r.work = r.mode === 'compare' ? 'その他（作業前後）' : 'その他（写真＋備考）'; newFrom(r, true); }
 };
 async function photosForExport() {
   const J = async b => b ? new Uint8Array(await b.arrayBuffer()) : null;
@@ -546,7 +611,7 @@ $('share').onclick = async () => {
     const f = await makeFile(); $('busy').hidden = true;
     if (!canShare(f)) { say('この端末では共有できません。「パワポを保存」をお使いください。', 'var(--bad)'); return; }
     await navigator.share({ files: [f], title: f.name });
-    say(`「${f.name}」を送りました。`, 'var(--ok)');
+    say(`「${f.name}」を送りました。履歴にも保存しました。`, 'var(--ok)'); saveHistory(); saveHistory();
   } catch (err) { $('busy').hidden = true; if (err?.name !== 'AbortError') say('作成に失敗しました：' + (err?.message || err), 'var(--bad)'); }
 };
 $('make').onclick = async () => {
@@ -556,7 +621,7 @@ $('make').onclick = async () => {
     const u = URL.createObjectURL(f), a = document.createElement('a');
     a.href = u; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(u), 60000);
-    say(`「${f.name}」を保存しました。`, 'var(--ok)');
+    say(`「${f.name}」を保存しました。履歴にも保存しました。`, 'var(--ok)'); saveHistory();
   } catch (err) { $('busy').hidden = true; say('作成に失敗しました：' + (err?.message || err), 'var(--bad)'); }
 };
 
